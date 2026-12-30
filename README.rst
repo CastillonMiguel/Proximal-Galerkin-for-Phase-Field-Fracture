@@ -18,7 +18,7 @@ The code in this repository is the same version used for the paper `https://arxi
    The simulations, examples, and results presented in this paper and the
    associated repository should be reproduced using **PhaseFieldX v0.5.0**,
    corresponding to the archived release available at
-   `https://zenodo.org <https://zenodo.org>`_.
+   `https://zenodo.org/records/25789309 <https://zenodo.org/records/25789309>`_.
 
 
 Overview

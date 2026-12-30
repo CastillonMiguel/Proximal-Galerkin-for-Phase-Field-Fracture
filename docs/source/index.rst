@@ -48,9 +48,9 @@ All the files are provided in the following `GitHub Repository <https://github.c
 .. note::
 
    The simulations, examples, and results presented in this paper and the
-   associated repository should be reproduced using **PhaseFieldX v0.3.1**,
+   associated repository should be reproduced using **PhaseFieldX v0.5.0**,
    corresponding to the archived release available at
-   `https://zenodo.org/records/21431366 <https://zenodo.org/records/21431366>`_.
+   `https://zenodo.org/records/25789309 <https://zenodo.org/records/25789309>`_.
 
 Since the simulations were conducted using the open-source **PhaseFieldX** :footcite:t:`code_phasefieldx` library, the implementation details of the models can be found in the **PhaseFieldX** documentation and source code.
 
@@ -70,4 +70,5 @@ The **PhaseFieldX** project is designed to simulate and analyze material behavio
 
    indications/index
    auto_examples/index
-   references/index.rst
+   references/index
+   related/index
