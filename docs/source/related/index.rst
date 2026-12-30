@@ -194,7 +194,7 @@ Here, some scientific publications of the authors related to this work are prese
 
         ^^^
 
-        .. image:: ../_static/logo_DGCM.gif
+        .. image:: ../_static/logo_DGCM.png
             :width: 540px
             :align: center
             :alt: DGCM Logo
