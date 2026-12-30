@@ -20,10 +20,6 @@ import basix
 ###############################################################################
 # Import from phasefieldx package
 # -------------------------------
-import sys
-sys.path.append("../../src/code")
-# from Element.Phase_Field.solver.solver_lvpp_blocked import solve
-
 from phasefieldx.Element.Phase_Field.Input import Input
 from phasefieldx.Element.Phase_Field.solver.solver_pg import solve
 from phasefieldx.Boundary.boundary_conditions import bc_phi, get_ds_bound_from_marker

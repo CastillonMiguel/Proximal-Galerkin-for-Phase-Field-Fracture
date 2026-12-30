@@ -7,9 +7,6 @@ AT1 CSDF: Constant Proximity Parameter ($\beta_0 = c_0 l$, $l/h = 100$)
 1D bar crack surface density functional simulation for the AT1 model using a constant proximity parameter $\beta = c_0 l$ on a fine mesh ($l/h = 100$).
 """
 
-import sys
-sys.path.append("../../src/code")
-
 # Libraries ############################################################
 ########################################################################
 import os
