@@ -23,4 +23,4 @@ sphinxcontrib-tikz
 sphinxcontrib-youtube
 pyvista[jupyter]
 gmsh
-phasefieldx==0.4.1
+phasefieldx==0.5.0
