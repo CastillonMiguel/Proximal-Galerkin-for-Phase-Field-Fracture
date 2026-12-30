@@ -139,11 +139,11 @@ sphinx_gallery_conf = {
     # Sort gallery example by file name instead of number of lines (default)
     "within_subsection_order": FileNameSortKey,
     "subsection_order": ExplicitOrder([
-        '../../examples/Mapping', 
+        '../../examples/Mapping',
         '../../examples/TheoryCSDF',
         # '../../examples/CSDF_beta', 
-        # '../../examples/CSDF_h',   
-        # '../../examples/Compare_CSDF',
+        '../../examples/CSDF_h',
+        '../../examples/Compare_CSDF',
         '../../examples/Single_edge_notched_tension',
         '../../examples/Compare_Single_Edge_Tension',
         '../../examples/Papers_Data',
