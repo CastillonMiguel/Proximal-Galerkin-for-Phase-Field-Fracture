@@ -141,7 +141,7 @@ sphinx_gallery_conf = {
     "subsection_order": ExplicitOrder([
         '../../examples/Mapping',
         '../../examples/TheoryCSDF',
-        # '../../examples/CSDF_beta', 
+        '../../examples/CSDF_beta', 
         '../../examples/CSDF_h',
         '../../examples/Compare_CSDF',
         '../../examples/Single_edge_notched_tension',
