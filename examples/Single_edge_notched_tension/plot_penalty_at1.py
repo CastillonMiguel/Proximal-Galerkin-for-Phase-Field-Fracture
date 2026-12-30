@@ -1,0 +1,430 @@
+r"""
+.. _ref_single_edge_notched_tension_penalty_at1:
+
+Penalty scheme - AT1 model
+--------------------------
+
+"""
+
+###############################################################################
+# Import necessary libraries
+# --------------------------
+import numpy as np
+import matplotlib.pyplot as plt
+import pyvista as pv
+import dolfinx
+import mpi4py
+import petsc4py
+import os
+
+
+###############################################################################
+# Import from phasefieldx package
+# -------------------------------
+from phasefieldx.Element.Phase_Field_Fracture.Input import Input
+from phasefieldx.Element.Phase_Field_Fracture.solver.solver_penalty import solve
+from phasefieldx.Boundary.boundary_conditions import bc_xy, bc_y, get_ds_bound_from_marker
+from phasefieldx.PostProcessing.ReferenceResult import AllResults
+
+
+###############################################################################
+# Parameters Definition
+# ---------------------
+# `Data` is an input object containing essential parameters for simulation setup
+# and result storage:
+Data = Input(E=210.0,   # young modulus
+             nu=0.3,    # poisson
+             Gc=0.0027,  # critical energy release rate
+             l=0.015,   # lenght scale parameter
+             degradation="anisotropic",  # "isotropic" "anisotropic"
+             split_energy="spectral",       # "spectral" "deviatoric"
+             degradation_function="quadratic",
+             irreversibility="none",
+             fatigue=False,
+             fatigue_degradation_function="none",
+             fatigue_val=0.0,
+             k=0.0,
+             save_solution_xdmf=False,
+             save_solution_vtu=True,
+             results_folder_name="results_penalty_at1")
+
+
+###############################################################################
+# Mesh Definition
+# ---------------
+# The mesh is generated using Gmsh and saved as a 'mesh.msh' file. For more details 
+# on how to create the mesh, refer to the :ref:`ref_examples_91` examples.
+
+msh_file = "../GmshGeoFiles/SingleEdge_Tension/mesh.msh"  # Path to the mesh file
+gdim = 2                                     # Geometric dimension of the mesh
+gmsh_model_rank = 0                          # Rank of the Gmsh model in a parallel setting
+mesh_comm = mpi4py.MPI.COMM_WORLD            # MPI communicator for parallel computation
+
+# %%
+# The mesh, cell markers, and facet markers are extracted from the 'mesh.msh' file
+# using the `read_from_msh` function.
+mesh_data = dolfinx.io.gmsh.read_from_msh(msh_file, mesh_comm, gmsh_model_rank, gdim)
+msh = mesh_data.mesh
+cell_markers = mesh_data.cell_tags
+facet_markers = mesh_data.facet_tags
+
+fdim = msh.topology.dim - 1 # Dimension of the mesh facets
+
+# %%
+# Facets defined in the .geo file used to generate the 'mesh.msh' file are identified here.
+# Each marker variable corresponds to a specific region on the specimen:
+#
+# - `bottom_facet_marker`: Refers to the bottom part of the specimen.
+# - `top_facet_marker`: Refers to the top part of the specimen.
+# - `right_facet_marker`: Refers to the right side of the specimen.
+# - `left_facet_marker`: Refers to the left side of the specimen.
+# bottom_facet_marker = facet_markers.find(8)
+# top_facet_marker = facet_markers.find(9)
+# right_facet_marker = facet_markers.find(11)
+# left_facet_marker = facet_markers.find(12)
+
+def bottom(x):
+    return np.isclose(x[1], -0.5)
+
+def top(x):
+    return np.isclose(x[1], 0.5)
+
+# %%
+# The `get_ds_bound_from_marker` function creates measures for applying boundary conditions
+# on specific facets. These measures are generated for:
+#
+# - `bottom_facet_marker` → Stored in `ds_bottom`
+# - `top_facet_marker` → Stored in `ds_top`
+
+bottom_facet_marker = dolfinx.mesh.locate_entities_boundary(msh, fdim, bottom)
+top_facet_marker = dolfinx.mesh.locate_entities_boundary(msh, fdim, top)
+
+
+ds_bottom = get_ds_bound_from_marker(bottom_facet_marker, msh, fdim)
+ds_top = get_ds_bound_from_marker(top_facet_marker, msh, fdim)
+
+# %%
+# `ds_list` is an array that organizes boundary condition measures alongside descriptive names.
+# Each entry in `ds_list` consists of two elements:
+#
+# - A measure (e.g., `ds_bottom`)
+# - A corresponding name (e.g., `"bottom"`)
+# This structure simplifies the process of saving results by associating each boundary condition
+# measure with a clear label. For instance:
+#
+# - `ds_bottom` is labeled as `"bottom"`.
+# - `ds_top` is labeled as `"top"`.
+ds_list = np.array([
+                   [ds_top, "top"],
+                   [ds_bottom, "bottom"],
+                   ])
+
+
+###############################################################################
+# Function Space Definition
+# -------------------------
+# Define function spaces for displacement and phase-field using Lagrange elements.
+V_u = dolfinx.fem.functionspace(msh, ("Lagrange", 1, (msh.geometry.dim, )))
+V_phi = dolfinx.fem.functionspace(msh, ("Lagrange", 1))
+
+
+###############################################################################
+# Boundary Conditions
+# -------------------
+# Dirichlet boundary conditions are defined as follows:
+#
+# - `bc_bottom`: Constrains both x and y displacements to 0 on the bottom boundary, 
+#   ensuring that the bottom edge remains fixed.
+# - `bc_top`: Constrains the x displacement, while the vertical displacement on the 
+#   top boundary is updated dynamically in the quasi-static solver to impose the desired 
+#   vertical displacement.
+bc_bottom = bc_xy(bottom_facet_marker, V_u, fdim)
+bc_top = bc_y(top_facet_marker, V_u, fdim)
+
+# %%
+# The bcs_list_u variable is a list that stores all boundary conditions for the displacement
+# field $\boldsymbol u$. This list facilitates easy management of multiple boundary
+# conditions and can be expanded if additional conditions are needed.
+bcs_list_u = [bc_top, bc_bottom]
+bcs_list_u_names = ["top", "bottom"]
+
+###############################################################################
+# Function: `update_boundary_conditions`
+# --------------------------------------
+# The `update_boundary_conditions` function updates the displacement boundary 
+# conditions dynamically at each time step. This enables quasi-static analysis 
+# by incrementally adjusting the displacements applied to specific degrees of freedom.
+#
+# Parameters:
+#
+# - `bcs`: A list of boundary conditions, where each element corresponds to a 
+# boundary condition applied to a specific facet of the mesh.
+# - `time`: A scalar representing the current time step in the analysis.
+#
+# Function Details:
+#
+# - The displacement value `val` is computed based on the current `time`:
+# - For `time <= 50`, `val` increases linearly as `val = dt0 * time`, where `dt0` 
+#   is a small time step factor (`10^-4`), simulating gradual displacement along the y-axis.
+# - For `time > 50`, `val` increases more gradually as `val = 50 * dt0 + (dt0 / 10) * (time - 50)`, 
+#   which represents a slower displacement rate after the initial period.
+#
+# - This calculated value is assigned to the y-component of the displacement field 
+#   on the top boundary by modifying `bcs[0].g.value[1]`, where `bcs[0]` represents the 
+#   top boundary condition.
+#
+# Return Value:
+#
+# - A tuple `(0, val, 0)` is returned, representing the incremental displacement vector:
+# - The first element (0) corresponds to no update for the x-displacement.
+# - The second element (`val`) is the calculated y-displacement.
+# - The third element (0) corresponds to no update for the z-displacement, applicable in 2D simulations.
+#
+# Purpose:
+#
+# - This function facilitates quasi-static analysis by applying controlled, time-dependent 
+#   boundary displacements. It is essential for simulations that involve gradual loading or unloading, 
+#   with a slower displacement evolution after an initial phase.
+def update_boundary_conditions(bcs, time):
+    dt0 = 10**-4
+    val = dt0 * time
+    bcs[0].g.value[...] = petsc4py.PETSc.ScalarType(val)
+    return 0, val, 0
+
+
+T_list_u = None
+update_loading = None
+f = None
+T = dolfinx.fem.Constant(msh, petsc4py.PETSc.ScalarType((0.0, 0.0)))
+
+
+###############################################################################
+# Boundary Conditions for phase field
+bcs_list_phi = []
+
+
+###############################################################################
+# Solver Call for a Phase-Field Fracture Problem
+# ----------------------------------------------
+# This section sets up and calls the solver for a phase-field fracture problem.
+# 
+# **Key Points:**
+#
+# - The simulation is run for a final time of 150, with a time step of 1.0.
+# - The solver will manage the mesh, boundary conditions, and update the solution
+#   over the specified time steps.
+#
+# **Parameters:**
+#
+# - `dt`: The time step for the simulation, set to 1.0.
+# - `final_time`: The total simulation time, set to 200.0, which determines how 
+#   long the problem will be solved.
+# - `path`: Optional parameter for specifying the folder where results will be saved; 
+#   here it is set to `None`, meaning results will be saved to the default location.
+#
+# **Function Call:**
+# The `solve` function is invoked with the following arguments:
+#
+# - `Data`: Contains the simulation parameters and configurations.
+# - `msh`: The mesh representing the domain for the problem.
+# - `final_time`: The total duration of the simulation (200.0).
+# - `V_u`: Function space for the displacement field, $\boldsymbol{u}$.
+# - `V_phi`: Function space for the phase field, $\phi$.
+# - `bcs_list_u`: List of Dirichlet boundary conditions for the displacement field.
+# - `bcs_list_phi`: List of boundary conditions for the phase field (empty in this case).
+# - `update_boundary_conditions`: Function to update boundary conditions for the displacement field.
+# - `f`: The body force applied to the domain (if any).
+# - `T_list_u`: Time-dependent loading parameters for the displacement field.
+# - `update_loading`: Function to update loading parameters for the quasi-static analysis.
+# - `ds_list`: Boundary measures for integration over the domain boundaries.
+# - `dt`: The time step for the simulation.
+# - `path`: Directory for saving results (if specified).
+#
+# This setup provides a framework for solving static problems with specified boundary 
+# conditions and loading parameters.
+
+dt = 1.0
+final_time = 65.0
+
+# %%
+# Uncomment the following lines to run the solver with the specified parameters.
+
+# solve(Data,
+#       msh,
+#       final_time,
+#       V_u,
+#       V_phi,
+#       bcs_list_u,
+#       bcs_list_phi,
+#       update_boundary_conditions,
+#       f,
+#       T_list_u,
+#       update_loading,
+#       ds_list,
+#       dt,
+#       path=None,
+#       bcs_list_u_names=bcs_list_u_names,
+#       min_stagger_iter=2,
+#       max_stagger_iter=1e9,
+#       stagger_error_tol=1e-8,
+#       case = 'AT1',
+#       rho = 1e5,
+#       irreversibility=True,
+#       stagger_conv_criterion="Residual")
+
+
+###############################################################################
+###############################################################################
+# Load results
+# ------------
+# Once the simulation finishes, the results are loaded from the results folder.
+# The AllResults class takes the folder path as an argument and stores all
+# the results, including logs, energy, convergence, and DOF files.
+# Note that it is possible to load results from other results folders to compare results.
+# It is also possible to define a custom label and color to automate plot labels.
+S = AllResults(Data.results_folder_name)
+S.set_label('Simulation')
+S.set_color('b')
+
+
+###############################################################################
+# Save results
+# ------------
+displacement_complete  = S.dof_files["top.dof"]["Uy"]
+force_complete         = abs(S.reaction_files['bottom.reaction']["Ry"])
+gamma_complete         = S.energy_files['total.energy']["gamma"]
+stagger_complete       = S.convergence_files["phasefieldx.conv"]["stagger"]
+
+header = ["displacement", "force", "gamma", "stagger_iterations"]
+data_save = np.column_stack((displacement_complete, force_complete, gamma_complete, stagger_complete))
+save_path = os.path.join(Data.results_folder_name, "results.pff")
+np.savetxt(save_path, data_save, fmt="%.6e", delimiter="\t", header="\t".join(header), comments="")
+
+import pandas as pd
+import sys
+sys.path.insert(0, os.path.abspath('../../'))
+from color import get_blue_to_red_cmap
+mpl_cmap = get_blue_to_red_cmap()
+
+plt.style.use('../../graph.mplstyle')
+import plot_config as pcfg
+
+results =  pd.read_csv(save_path, delimiter="\t", comment="#", header=0)
+
+
+###############################################################################
+# Plot: phase-field $\phi$
+# ------------------------
+# The phase-field result saved in the .vtu file is shown.
+# For this, the file is loaded using PyVista.
+file_vtu = pv.read(os.path.join(Data.results_folder_name, "paraview-solutions_vtu", "phasefieldx_p0_000061.vtu"))
+file_vtu.plot(scalars='phi', cpos='xy', show_scalar_bar=True, show_edges=False, cmap=mpl_cmap)
+
+###############################################################################
+# Plot: displacement $\boldsymbol u$
+# ----------------------------------
+# The displacements results saved in the .vtu file are shown.
+# For this, the file is loaded using PyVista.
+file_vtu.plot(scalars='u', cpos='xy', show_scalar_bar=True, show_edges=False, cmap=mpl_cmap)
+
+###############################################################################
+# Plot: Displacement vs Gamma
+# ---------------------------
+fig, gamma = plt.subplots()
+
+gamma.plot(results["displacement"], results["gamma"], 'k-', label=pcfg.gamma_label)
+
+gamma.set_xlabel(pcfg.displacement_label)
+gamma.set_ylabel(pcfg.gamma_label)
+gamma.legend()
+
+
+###############################################################################
+# Plot: Force vs Vertical Displacement
+# ------------------------------------
+fig, ax_reaction = plt.subplots()
+
+ax_reaction.plot(results["displacement"], results["force"])
+
+ax_reaction.set_xlabel(pcfg.displacement_label)
+ax_reaction.set_ylabel(pcfg.force_label)
+ax_reaction.legend()
+
+
+###############################################################################
+# Plot: Staggered Iterations vs Vertical Displacement
+# ---------------------------------------------------
+fig, ax_convergence = plt.subplots()
+
+ax_convergence.plot(results["displacement"], S.convergence_files["phasefieldx.conv"]["stagger"], 'k.')
+
+ax_convergence.set_xlabel(pcfg.displacement_label)
+ax_convergence.set_ylabel('stagger iterations - []')
+ax_convergence.set_title('Stagger iterations vs vertical displacement')
+ax_convergence.legend()
+
+plt.show()
+
+import sys
+sys.path.append("../..")
+from color import get_blue_to_red_cmap
+
+# Generate the matplotlib colormap
+mpl_cmap = get_blue_to_red_cmap()
+
+
+###############################################################################
+# Plot: Phase-Field with Crack Path Visualization
+# -----------------------------------------------
+# This 3D visualization combines the phase-field distribution with a theoretical
+# crack path line (red line) to compare the predicted crack trajectory with
+# the phase-field simulation results.
+save_image=False
+# Create a PyVista plotter
+if save_image:
+    # Save high-quality image of phase-field for documentation
+    plotter_save = pv.Plotter(off_screen=True)
+    plotter_save.add_mesh(file_vtu, scalars='phi', cmap=mpl_cmap)
+    plotter_save.view_xy()
+    plotter_save.remove_scalar_bar()
+    plotter_save.set_background('white')
+    plotter_save.camera.tight(padding=0.0)
+    # plotter_save.camera.clipping_range = (0.1, 1000.0)
+    plotter_save.window_size = (480, 480)
+    plotter_save.screenshot(os.path.join(Data.results_folder_name,'paraview_phi'),
+                        transparent_background=False,
+                        return_img=False)
+    
+    plotter_save.close()
+
+    
+
+    # Create a Matplotlib figure for the standalone colorbar
+    import matplotlib as mpl
+    fig_cb, ax_cb = plt.subplots(figsize=(6, 1))
+    norm = mpl.colors.Normalize(vmin=0.0, vmax=1.0)
+    cb = mpl.colorbar.ColorbarBase(ax_cb, cmap=mpl_cmap, norm=norm, orientation='horizontal')
+    cb.set_label(r'Phase-field $\phi$', fontsize=12)
+    cb.ax.tick_params(labelsize=10)
+    
+    # Save the colorbar as a PDF/PNG for LaTeX
+    fig_cb.tight_layout()
+    fig_cb.savefig(os.path.join(Data.results_folder_name, 'standalone_colorbar.pdf'), bbox_inches='tight')
+    plt.close(fig_cb)
+    
+    # Create a Matplotlib figure for the vertical standalone colorbar
+    # The PyVista plotter saves a 480x480 image. At 100 DPI, we want 4.8 inches tall.
+    fig_cb_v = plt.figure(figsize=(1.2, 4.8), dpi=100)
+    # Give it fixed exact bounds to avoid resizing during export: [left, bottom, width, height]
+    ax_cb_v = fig_cb_v.add_axes([0.2, 0.05, 0.3, 0.9])
+    cb_v = mpl.colorbar.ColorbarBase(ax_cb_v, cmap=mpl_cmap, norm=norm, orientation='vertical')
+    cb_v.set_label(r'Phase-field $\phi$', fontsize=20)
+    cb_v.set_ticks([0.0, 0.25, 0.5, 0.75, 1.0])  # Put only 0 and 1
+    cb_v.ax.tick_params(labelsize=20)
+    
+    # Save the vertical colorbar as a PDF/PNG for LaTeX without bbox_inches='tight' 
+    # to guarantee exact 4.8 inches (480px height at 100 DPI)
+    fig_cb_v.savefig(os.path.join(Data.results_folder_name, 'standalone_colorbar_vertical.png'))
+    plt.close(fig_cb_v)
+
+    plt.close(fig_cb_v)
